@@ -1,0 +1,19 @@
+# ============================================================
+# Шаблон к заданию 2. Скелет чарта: templates/service.yaml
+# ============================================================
+
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: {{ include "calc.fullname" . }}
+  labels:
+    {{- include "calc.labels" . | nindent 4 }}
+
+spec:
+  type: {{ <ВПИШИТЕ тип из values> }}      # .Values.service.type
+  selector:
+    {{- include "calc.selectorLabels" . | nindent 4 }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: {{ <ВПИШИТЕ targetPort> }}   # .Values.service.targetPort

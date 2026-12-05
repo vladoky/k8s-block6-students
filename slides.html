@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Kubernetes. Блок 6 — Helm и Kustomize (подробно)</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1e1e2e; color: #e6e6f0;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  .slide {
+    display: none; height: 100vh; padding: 4vh 6vw;
+    flex-direction: column; justify-content: center;
+  }
+  .slide.active { display: flex; }
+  h1 { font-size: 2.9rem; color: #89b4fa; margin-bottom: 1.6rem; }
+  h2 { font-size: 1.85rem; color: #89b4fa; margin-bottom: 1.1rem; }
+  p, li { font-size: 1.22rem; line-height: 1.48; }
+  ul { padding-left: 2rem; margin: 0.6rem 0; }
+  li { margin-bottom: 0.35rem; }
+  code, .code {
+    font-family: "SF Mono", Menlo, monospace;
+    background: #313244; color: #a6e3a1;
+    padding: 0.1em 0.4em; border-radius: 6px; font-size: 0.85em;
+  }
+  pre {
+    font-family: "SF Mono", Menlo, monospace;
+    background: #11111b; color: #a6e3a1; font-size: 0.98rem;
+    padding: 0.9rem 1.2rem; border-radius: 10px; margin: 0.7rem 0;
+    overflow-x: auto; line-height: 1.4;
+  }
+  pre .c { color: #6c7086; }
+  pre .k { color: #cba6f7; }
+  .hl { color: #f9e2af; font-weight: 600; }
+  .bad { color: #f38ba8; }
+  .ok { color: #a6e3a1; }
+  .note { color: #a6adc8; font-size: 1rem; margin-top: 0.9rem; }
+  table { border-collapse: collapse; margin: 0.7rem 0; }
+  th, td { border: 1px solid #45475a; padding: 0.4rem 0.9rem; font-size: 1rem; text-align: left; }
+  th { background: #313244; color: #89b4fa; }
+
+  /* ----- схемы ----- */
+  .flow { display: flex; align-items: center; gap: 0.6rem; margin: 0.9rem 0; flex-wrap: wrap; }
+  .box {
+    background: #313244; border: 2px solid #89b4fa; border-radius: 10px;
+    padding: 0.6rem 1rem; font-size: 1.02rem; text-align: center; line-height: 1.3;
+  }
+  .box small { font-size: 0.82rem; color: #a6adc8; }
+  .box.green { border-color: #a6e3a1; }
+  .box.yellow { border-color: #f9e2af; }
+  .box.red { border-color: #f38ba8; }
+  .box.purple { border-color: #cba6f7; }
+  .arrow { color: #89b4fa; font-size: 1.5rem; }
+  .cluster {
+    border: 2px dashed #585b70; border-radius: 14px;
+    padding: 0.8rem 1.2rem; margin: 0.7rem 0; position: relative;
+  }
+  .cluster::before {
+    content: "кластер"; position: absolute; top: -0.8rem; left: 1rem;
+    background: #1e1e2e; padding: 0 0.5rem; color: #a6adc8; font-size: 0.9rem;
+  }
+  #counter { position: fixed; bottom: 2vh; right: 3vw; color: #6c7086; font-size: 1rem; }
+  #hint { position: fixed; bottom: 2vh; left: 3vw; color: #45475a; font-size: 0.95rem; }
+</style>
+</head>
+<body>
+
+<section class="slide">
+  <h1>Kubernetes. Блок 6</h1>
+  <p>Упаковка и деплой: Helm и Kustomize — подробно</p>
+  <p class="note">Предусловие: блоки 1–5 (весь «ручной» Kubernetes)</p>
+</section>
+
+<section class="slide">
+  <h2>Проблема: манифесты руками</h2>
+  <div class="flow">
+    <div class="box">dev<br><small>deploy.yaml</small></div>
+    <div class="box">stage<br><small>deploy.yaml (копия)</small></div>
+    <div class="box red">prod<br><small>deploy.yaml (копия копии)</small></div>
+  </div>
+  <ul>
+    <li>Одна правка → N файлов; N окружений → дрейф конфигураций</li>
+    <li>«Чем prod отличается от dev?» — никто не знает наверняка</li>
+    <li>Откат = «где та папка со старыми yaml?»</li>
+    <li>Нет рендера → ошибки узнаём от кластера</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Требования к инструменту упаковки</h2>
+  <ul>
+    <li><span class="hl">Один источник истины</span> о приложении</li>
+    <li>Отличия окружений — маленьким явным файлом (ревью в git)</li>
+    <li>Установка / обновление / откат — одна команда</li>
+    <li>Проверка до кластера: рендер, lint, diff</li>
+    <li>Повторяемость: тот же ввод → тот же кластер</li>
+  </ul>
+  <div class="flow">
+    <div class="box purple">Helm<br><small>шаблоны + values + релизы</small></div>
+    <div class="box green">Kustomize<br><small>обычный YAML + патчи</small></div>
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Helm: три сущности</h2>
+  <div class="flow">
+    <div class="box purple">chart<br><small>пакет: шаблоны + умолчания</small></div>
+    <span class="arrow">+</span>
+    <div class="box yellow">values<br><small>значения установки</small></div>
+    <span class="arrow">=</span>
+    <div class="box green">release<br><small>экземпляр в кластере</small></div>
+  </div>
+  <pre>calc-chart/
+  Chart.yaml      <span class="c"># name, version (чарта), appVersion (приложения)</span>
+  values.yaml     <span class="c"># значения по умолчанию</span>
+  templates/      <span class="c"># манифесты с {{ }}</span>
+    _helpers.tpl  <span class="c"># именованные шаблоны, в кластер НЕ идут</span></pre>
+</section>
+
+<section class="slide">
+  <h2>Релиз — объект с историей</h2>
+  <pre>helm install calc-dev ./calc-chart -n demo-dev
+helm list -n demo-dev
+helm history calc-dev -n demo-dev   <span class="c"># ревизии 1, 2, 3…</span></pre>
+  <ul>
+    <li>Каждая ревизия сохраняется (секреты <code>sh.helm.release.*</code>
+        в namespace релиза)</li>
+    <li>Откат — не «git revert», а команда кластеру:
+        <code>helm rollback calc-dev 2</code></li>
+    <li>Rollback откатывает <span class="hl">манифесты</span>, не данные —
+        и это правильно</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Values: три источника, приоритет</h2>
+  <div class="flow">
+    <div class="box red">--set k=v<br><small>разовое, CLI</small></div>
+    <span class="arrow">&gt;</span>
+    <div class="box yellow">-f values-prod.yaml<br><small>окружение, в git</small></div>
+    <span class="arrow">&gt;</span>
+    <div class="box">values.yaml<br><small>умолчания чарта</small></div>
+  </div>
+  <ul>
+    <li>Глубокие ключи: <code>--set image.tag=v6</code> ≡
+        <code>image: {tag: v6}</code></li>
+    <li>В git — файлы окружений; --set — для разовых хотфиксов</li>
+    <li>Чужой чарт: <code>helm show values CHART</code> — что можно менять</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Шаблоны: объекты данных</h2>
+  <table>
+    <tr><th>Объект</th><th>Откуда</th><th>Пример</th></tr>
+    <tr><td><code>.Values</code></td><td>values + -f + --set</td><td><code>.Values.replicaCount</code></td></tr>
+    <tr><td><code>.Chart</code></td><td>Chart.yaml</td><td><code>.Chart.AppVersion</code></td></tr>
+    <tr><td><code>.Release</code></td><td>релиз</td><td><code>.Release.Name</code>, <code>.Release.Namespace</code></td></tr>
+    <tr><td><code>.Capabilities</code></td><td>кластер</td><td>версия API (для чужих чартов)</td></tr>
+  </table>
+  <p class="note">Это Go templates + функции Sprig (default, quote,
+  trunc, b64enc…).</p>
+</section>
+
+<section class="slide">
+  <h2>Шаблоны: пайпы, условия, отступы</h2>
+  <pre>image: "{{ .Values.image.repository }}:{{ .Values.image.tag
+           | default .Chart.AppVersion }}"
+{{- if .Values.persistence.enabled }} … {{- end }}
+labels:
+  {{- include "calc.labels" . | nindent 4 }}</pre>
+  <ul>
+    <li><code>default X Y</code> — «Y, если X пуст»</li>
+    <li>минус в <code>{{-</code> съедает пробелы — критично для YAML</li>
+    <li><code>nindent N</code> = новая строка + отступ N;
+        без него YAML съезжает</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>define / include: общие куски</h2>
+  <pre><span class="c"># _helpers.tpl</span>
+{{- define "calc.fullname" -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name |
+    trunc 63 | trimSuffix "-" }}
+{{- end }}
+<span class="c"># в любом шаблоне:</span>
+metadata:
+  name: {{ include "calc.fullname" . }}   <span class="c"># ← точка = контекст</span></pre>
+  <ul>
+    <li>selectorLabels включены и в селектор, и в метки пода —
+        расхождение = бессмертный баг; include гарантирует совпадение</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Зачем .Release.Name в именах</h2>
+  <div class="flow">
+    <div class="box">chart: browser-game</div>
+    <span class="arrow">→</span>
+    <div class="box green">release: game-2048<br><small>image: game-2048:v1</small></div>
+    <div class="box green">release: hextris<br><small>image: game-hextris:v1</small></div>
+  </div>
+  <ul>
+    <li>Один чарт — <span class="hl">сколько угодно релизов</span>:
+        имена от релиза не конфликтуют</li>
+    <li><code>helm uninstall hextris</code> сносит ровно его объекты</li>
+    <li>Задание 6: два релиза-игры из одного чарта 🎮</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Upgrade: что реально происходит</h2>
+  <pre>helm upgrade calc-prod ./calc-chart -f values-prod.yaml</pre>
+  <ol>
+    <li>Рендер всех шаблонов с новыми values</li>
+    <li>Трёхсторонний merge со старой ревизией и кластером</li>
+    <li>Изменённые объекты применяются; новая ревизия сохраняется</li>
+  </ol>
+  <ul>
+    <li><code>--wait --timeout 2m</code> — ждать готовности подов,
+        иначе upgrade «успешен» даже с битым образом!</li>
+    <li>Immutable-поля (selector, volumeClaimTemplates) upgrade
+        не поменяет — только пересоздание</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Ловушка: ConfigMap + upgrade</h2>
+  <div class="flow">
+    <div class="box">appVersion ↑<br><small>ConfigMap обновился</small></div>
+    <span class="arrow bad">✗</span>
+    <div class="box red">поды старые<br><small>envFrom застыл на старте</small></div>
+  </div>
+  <ul>
+    <li>Deployment не изменился → rollout не запускается (блок 2!)</li>
+    <li>Лечение Helm-мира: <code>rollout restart</code> или
+        checksum-аннотация шаблона</li>
+    <li>Лечение Kustomize-мира: хэш-суффикс имени ConfigMap
+        (дальше — само пересоздаст)</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Проверка до кластера</h2>
+  <pre>helm lint ./calc-chart -f values-prod.yaml    <span class="c"># структура, типы values</span>
+helm template calc-prod ./calc-chart -f values-prod.yaml > prod.yaml
+diff dev.yaml prod.yaml                           <span class="c"># все отличия окружений</span>
+helm template … | kubectl apply --dry-run=server -f -  <span class="c"># против API</span></pre>
+  <ul>
+    <li>Рендер ловит синтаксис; lint — типы; server dry-run — схему API</li>
+    <li>НЕ ловит: несуществующий образ, битые метки политик —
+        это увидит только кластер</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Kustomize: другая философия</h2>
+  <div class="flow">
+    <div class="box">base/<br><small>обычный YAML, без {{ }}</small></div>
+    <span class="arrow">+</span>
+    <div class="box yellow">overlays/prod/<br><small>патчи-отличия</small></div>
+    <span class="arrow">=</span>
+    <div class="box green">prod-манифесты<br><small>kubectl apply -k</small></div>
+  </div>
+  <ul>
+    <li>Нет языка шаблонов: база — валидные манифесты как есть</li>
+    <li>Нет состояния: ничего не хранится в кластере</li>
+    <li>Источник истины — git; откат — <code>git revert</code> + apply</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>kustomization.yaml: трансформеры</h2>
+  <pre><span class="k">namespace:</span> demo-prod       <span class="c"># всем ресурсам</span>
+<span class="k">namePrefix:</span> prod-         <span class="c"># имена И ссылки на них</span>
+<span class="k">labels:</span>                   <span class="c"># общие метки (pairs)</span>
+  - pairs: {app.kubernetes.io/managed-by: kustomize}
+<span class="k">images:</span>                   <span class="c"># подмена тегов</span>
+  - {name: calc-app, newTag: v6}
+<span class="k">patches:</span>                  <span class="c"># strategic merge</span>
+  - path: patch-replicas.yaml</pre>
+  <p class="note">Патч ищет цель по kind+name ДО префикса.</p>
+</section>
+
+<section class="slide">
+  <h2>configMapGenerator: хэш-суффикс</h2>
+  <div class="flow">
+    <div class="box">APP_ENV=prod</div>
+    <span class="arrow">→</span>
+    <div class="box green">prod-calc-config-<span class="hl">t28bd…</span></div>
+  </div>
+  <div class="flow">
+    <div class="box">APP_ENV=production</div>
+    <span class="arrow">→</span>
+    <div class="box green">prod-calc-config-<span class="hl">6875h…</span></div>
+    <span class="arrow">→</span>
+    <div class="box yellow">Deployment ссылается на новое имя<br><small>→ rollout сам!</small></div>
+  </div>
+  <ul>
+    <li>Имя = хэш содержимого: конфиг изменился → новый объект →
+        ссылка в Deployment изменилась → поды пересоздаются</li>
+    <li>Боль «ConfigMap не перезапускает поды» снята декларативно</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Helm vs Kustomize</h2>
+  <table>
+    <tr><th></th><th>Helm</th><th>Kustomize</th></tr>
+    <tr><td>Подход</td><td>шаблоны {{ }}</td><td>YAML + патчи</td></tr>
+    <tr><td>История/откат</td><td>встроено (ревизии)</td><td>через git</td></tr>
+    <tr><td>Условия/циклы</td><td>есть</td><td>нет</td></tr>
+    <tr><td>Чужие пакеты</td><td>chart-репозитории</td><td>как база</td></tr>
+    <tr><td>Состояние в кластере</td><td>да (секреты релиза)</td><td>нет</td></tr>
+    <tr><td>Порог входа</td><td>выше</td><td>ниже</td></tr>
+  </table>
+  <p class="note">Гибрид: <code>helm template</code> чужого чарта → база
+  для своих overlay-патчей.</p>
+</section>
+
+<section class="slide">
+  <h2>Конвейер манифеста</h2>
+  <div class="flow">
+    <div class="box">написал</div>
+    <span class="arrow">→</span>
+    <div class="box">отрендерил<br><small>template / kustomize</small></div>
+    <span class="arrow">→</span>
+    <div class="box yellow">проверил<br><small>lint / diff / dry-run</small></div>
+    <span class="arrow">→</span>
+    <div class="box green">применил<br><small>upgrade --wait</small></div>
+  </div>
+  <p class="note">Инцидент (задание 11): по одной поломке на этап —
+  рендер, значения, структура.</p>
+</section>
+
+<section class="slide">
+  <h2>Типичные ошибки</h2>
+  <ul>
+    <li>tag пуст и appVersion не задан → <span class="bad">image: "calc-app:"</span></li>
+    <li>Имена без .Release.Name → второй релиз не встаёт</li>
+    <li>uninstall снёс PVC с данными — PVC из шаблона часть релиза</li>
+    <li>kustomize: <code>../base</code> вместо <code>../../base</code></li>
+    <li>upgrade «прошёл», поды битые — не было <code>--wait</code></li>
+    <li>Опечатка в {{ }}: parse error указывает строку шаблона</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>За рамками блока</h2>
+  <ul>
+    <li>GitOps: ArgoCD / Flux — кластер сам тянет из git</li>
+    <li>values.schema.json — валидация values самим чартом</li>
+    <li>Секреты в values — нельзя: SOPS, External Secrets, sealed-secrets</li>
+    <li>helm test, chart-testing (ct), umbrella-чарты</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Итоги блока 6</h2>
+  <ul>
+    <li>Копипаста манифестов = дрейф конфигураций</li>
+    <li>Helm: чарт + values → релиз; history/rollback из коробки</li>
+    <li>Один чарт — много релизов (игры — лучший пример)</li>
+    <li>Kustomize: база без шаблонов + патчи; хэш ConfigMap
+        лечит rollout</li>
+    <li>Рендер и lint — до кластера; <code>--wait</code> — в кластере</li>
+  </ul>
+  <p class="note">Курс завершён: от первого пода до релизного конвейера.</p>
+</section>
+
+<div id="counter"></div>
+<div id="hint">← → — навигация</div>
+
+<script>
+  const slides = document.querySelectorAll('.slide');
+  let cur = 0;
+  const counter = document.getElementById('counter');
+  function show(i) {
+    cur = Math.max(0, Math.min(i, slides.length - 1));
+    slides.forEach((s, n) => s.classList.toggle('active', n === cur));
+    counter.textContent = (cur + 1) + ' / ' + slides.length;
+    location.hash = cur;
+  }
+  document.addEventListener('keydown', e => {
+    if (['ArrowRight', ' ', 'PageDown'].includes(e.key)) show(cur + 1);
+    if (['ArrowLeft', 'PageUp'].includes(e.key)) show(cur - 1);
+    if (e.key === 'Home') show(0);
+    if (e.key === 'End') show(slides.length - 1);
+  });
+  document.addEventListener('click', () => show(cur + 1));
+  show(parseInt(location.hash.slice(1)) || 0);
+</script>
+</body>
+</html>
